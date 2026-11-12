@@ -1,0 +1,15 @@
+# Führt bei jedem Push und jedem Pull Request die Unit-Tests aus (wie vor einem Release).
+# Releases bleiben wie gehabt: Commit "Release X.Y.Z", Tag vX.Y.Z, dann zusätzlich
+# `git push github main --tags`, weil die Server ihre Updates von GitHub holen.
+name: tests
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+jobs:
+  unittest:
+    runs-on: docker
+    steps:
+      - uses: actions/checkout@v4
+      - name: Unit-Tests
+        run: python3 -m unittest discover -s tests
