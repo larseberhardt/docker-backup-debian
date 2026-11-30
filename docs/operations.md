@@ -46,8 +46,10 @@ A backup you can't restore is worthless — so a **weekly timer**
 **primary and, if configured, the offsite repo** — and writes the result to
 `/etc/docker-backup/.check-status.json`. If a check fails, the next **interactive**
 command prints a one-line warning on stderr (suppress with
-`DOCKER_BACKUP_NO_CHECK_NOTICE=1`). Stale restic locks are cleared beforehand
-(`restic unlock` removes only locks of dead processes).
+`DOCKER_BACKUP_NO_CHECK_NOTICE=1`). The timer run also names every failed stack
+in the journal (`journalctl -u docker-backup-check`). Stale restic locks are
+cleared beforehand (`restic unlock` removes only locks of dead processes); a lock
+held by a running backup is waited for up to 30 minutes.
 
 ```bash
 sudo docker-backup check xibo                  # metadata check only (fast)

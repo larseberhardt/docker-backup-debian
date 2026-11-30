@@ -84,3 +84,10 @@ detected SQL database is excluded automatically.
 Stale restic locks (crash or reboot mid-run) are cleared before every backup and
 check run with `restic unlock`. Only locks of dead processes are removed; live locks
 stay.
+
+Live locks are waited for: backup, forget/prune, copy and check run with
+`restic --retry-lock 30m`, so the weekly check reaching a repo while its nightly
+backup prunes it (or the other way round) waits instead of failing with exit
+code 11. A lock still held after 30 minutes fails the run as before; the check
+then records "still locked" instead of an integrity error. Interactive commands
+(`snapshots`, `restore`, `doctor`) do not wait.

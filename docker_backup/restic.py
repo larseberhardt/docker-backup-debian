@@ -23,6 +23,13 @@ MIN_VERSION = (0, 17, 0)
 # contain important restore progress, hard-link and metadata error handling fixes.
 RECOMMENDED_VERSION = (0, 19, 1)
 
+# How long unattended commands wait for a lock held by another live restic
+# process. The nightly backups and the weekly check share one time window, so a
+# check reaching a repo mid-prune (exclusive lock) or a backup starting while the
+# check holds the repo would otherwise fail at once with exit code 11.
+LOCK_WAIT = "30m"
+LOCKED_EXIT_CODE = 11
+
 _VERSION_RE = re.compile(r"restic\s+(\d+)\.(\d+)\.(\d+)")
 _SNAPSHOT_ID_RE = re.compile(r"^[0-9a-f]{64}$")
 
@@ -115,6 +122,13 @@ def base_args(repo: str, key_file: str) -> List[str]:
     return ["restic", "-r", repo, "--password-file", key_file]
 
 
+def lock_waiting_args(repo: str, key_file: str) -> List[str]:
+    """``base_args`` for unattended commands: wait for a live lock instead of failing.
+
+    Interactive commands (snapshots, restore, doctor) keep failing fast."""
+    return base_args(repo, key_file) + ["--retry-lock", LOCK_WAIT]
+
+
 def build_init(repo: str, key_file: str) -> List[str]:
     return base_args(repo, key_file) + ["init"]
 
@@ -137,7 +151,7 @@ def build_backup(
     tags: List[str],
     json_output: bool = False,
 ) -> List[str]:
-    argv = base_args(repo, key_file) + ["backup"]
+    argv = lock_waiting_args(repo, key_file) + ["backup"]
     if json_output:
         argv += ["--json"]
     for t in tags:
@@ -157,7 +171,7 @@ def build_forget(repo: str, key_file: str, retention: Dict[str, Any], tags: List
     # added/removed) or the host is renamed — its newest snapshots would then be
     # kept forever. One repo holds exactly one stack, so grouping by the fixed tags
     # applies the retention across all of its snapshots.
-    argv = base_args(repo, key_file) + [
+    argv = lock_waiting_args(repo, key_file) + [
         "forget", "--prune",
         "--group-by", "tags",
         "--keep-daily", str(retention.get("daily", 0)),
@@ -189,7 +203,8 @@ def build_restore(
 
 
 def build_copy(offsite: str, key_file: str, primary: str) -> List[str]:
-    return base_args(offsite, key_file) + [
+    # --retry-lock is global: it covers the lock on the source repo as well.
+    return lock_waiting_args(offsite, key_file) + [
         "copy", "--from-repo", primary, "--from-password-file", key_file,
     ]
 
@@ -197,7 +212,7 @@ def build_copy(offsite: str, key_file: str, primary: str) -> List[str]:
 def build_check(
     repo: str, key_file: str, read_data: bool = False, read_data_subset: Optional[str] = None
 ) -> List[str]:
-    argv = base_args(repo, key_file) + ["check"]
+    argv = lock_waiting_args(repo, key_file) + ["check"]
     if read_data:
         argv += ["--read-data"]
     elif read_data_subset:
@@ -224,14 +239,17 @@ def build_snapshots(
 
 
 # --- execution helpers ------------------------------------------------------
-def repo_initialized(repo: str, key_file: str) -> bool:
+def repo_initialized(repo: str, key_file: str, wait_for_lock: bool = False) -> bool:
     """Return false only when restic positively reports a missing repository.
 
     Access/configuration failures are intentionally raised so callers retain
     restic's original exit code and diagnostic instead of attempting ``init``.
+    ``cat config`` takes a read lock, so it fails while a prune or check holds
+    the repo exclusively; unattended callers pass ``wait_for_lock``.
     """
+    args = lock_waiting_args(repo, key_file) if wait_for_lock else base_args(repo, key_file)
     try:
-        util.run(base_args(repo, key_file) + ["cat", "config"], capture=True, check=True)
+        util.run(args + ["cat", "config"], capture=True, check=True)
         return True
     except util.CommandError as exc:
         if _repo_missing_error(exc):
@@ -240,14 +258,14 @@ def repo_initialized(repo: str, key_file: str) -> bool:
 
 
 def ensure_init(repo: str, key_file: str) -> None:
-    if repo_initialized(repo, key_file):
+    if repo_initialized(repo, key_file, wait_for_lock=True):
         return
     util.info("Initializing restic repo: %s" % repo)
     util.run(build_init(repo, key_file), capture=True, mutating=True)
 
 
 def ensure_init_offsite(offsite: str, key_file: str, primary: str) -> None:
-    if repo_initialized(offsite, key_file):
+    if repo_initialized(offsite, key_file, wait_for_lock=True):
         return
     util.info("Initializing offsite repo: %s" % offsite)
     util.run(build_init_offsite(offsite, key_file, primary), capture=True, mutating=True)
@@ -343,12 +361,15 @@ def restore(repo, key_file, snapshot, target, paths=None) -> None:
 def check(repo, key_file, read_data=False, read_data_subset=None) -> bool:
     """Verifies repo integrity (``restic check``). Read-only → not ``mutating``.
 
-    Returns True on success, False on an integrity error."""
+    Returns True on success, False on an integrity error. A lock still held after
+    ``LOCK_WAIT`` is raised: it says nothing about the repo's integrity."""
     util.info("restic check → %s" % repo)
     try:
         util.run(build_check(repo, key_file, read_data, read_data_subset), capture=False)
         return True
-    except util.CommandError:
+    except util.CommandError as exc:
+        if exc.returncode == LOCKED_EXIT_CODE:
+            raise
         return False
 
 

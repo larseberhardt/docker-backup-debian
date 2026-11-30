@@ -94,7 +94,7 @@ def _check_repos(cfg, key: str, subset: Optional[str]) -> List[str]:
     for label, repo in _repos_of(cfg):
         try:
             restic.unlock(repo, key)  # clear stale locks so the check itself can lock
-            if not restic.repo_initialized(repo, key):
+            if not restic.repo_initialized(repo, key, wait_for_lock=True):
                 problems.append("%s repo not reachable" % label)
                 continue
             if not restic.check(repo, key, read_data_subset=subset):
@@ -103,9 +103,15 @@ def _check_repos(cfg, key: str, subset: Optional[str]) -> List[str]:
             # A password/cache/backend failure is not proof that the repository
             # is absent. Keep checking the other repositories, while recording
             # this one as an access/setup error rather than an integrity failure.
-            problems.append(
-                "%s repo not reachable (restic rc=%s)" % (label, exc.returncode)
-            )
+            if exc.returncode == restic.LOCKED_EXIT_CODE:
+                problems.append(
+                    "%s repo not reachable (restic rc=%s, still locked after %s)"
+                    % (label, exc.returncode, restic.LOCK_WAIT)
+                )
+            else:
+                problems.append(
+                    "%s repo not reachable (restic rc=%s)" % (label, exc.returncode)
+                )
     return problems
 
 
@@ -134,6 +140,8 @@ def _refresh_cache(subset: Optional[str]) -> int:
         status_kind = "error" if all("not reachable" in p for p in problems) else "failed"
         results[n] = {"status": status_kind, "checked_at": _utcnow(),
                       "error": "; ".join(problems)}
+        # The cache is not in the journal; name the stack there too.
+        util.error("%s: %s" % (n, "; ".join(problems)))
         worst = 1
     status.write_check_cache(_utcnow(), results)
     return 0 if worst == 0 else 1
